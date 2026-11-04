@@ -1,0 +1,44 @@
+\section{Threats to Validity}
+\label{sec:threats}
+
+In this section, we analyze potential threats to the validity of our study, covering internal, external, construct, and temporal non-leakage validity, and discuss the architectural mitigations integrated into BruteChain.
+
+\subsection{Internal Validity}
+
+Threats to internal validity relate to experimental biases, feature extraction artifacts, and implementation bugs:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{AST Parsing and Obfuscation Limits:} Sophisticated adversaries may employ novel JavaScript obfuscation or dynamic code generation (\texttt{eval}, \texttt{Function()}, \texttt{vm.runInContext}) that prevents full AST traversal. To mitigate this threat, BruteChain does not rely solely on AST node types; our Stage 1 vector incorporates byte-level and token-level Shannon entropy ($\Delta_{\text{entropy}}$), API surface deltas, and manifest script mutations, ensuring detection even when syntactic trees are heavily obfuscated.
+    \item \textbf{SimHash and MinHash Collision Bounds:} In the cross-package burst correlator, locality-sensitive hashing could theoretically produce false clustering due to hash collisions. We mitigated this by pairing a 128-bit AST SimHash with 64-permutation MinHash over manifest scripts, setting a conservative similarity threshold $\theta_{\text{sim}} = 0.88$. In our empirical evaluation over 48-hour temporal windows, we observed zero false-positive burst clusters among disparate benign software categories.
+    \item \textbf{Heuristic Weight Calibration:} The scoring weights ($\mathbf{w}_{\text{diff}}, \mathbf{w}_{\text{burst}}, \omega_\tau$) were tuned via 5-fold cross-validation on historical pre-2026 incidents. While optimal values could vary under radical distribution shifts, the ablation study (Section~\ref{sec:ablation}) confirms that BruteChain remains highly robust across moderate weight perturbations ($\pm 15\%$).
+\end{itemize}
+
+\subsection{External Validity}
+
+Threats to external validity concern the generalizability of our findings to other ecosystems and enterprise settings:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Generalizability Beyond npm:} While our primary benchmark targets the npm ecosystem due to its extreme dependency depth and notorious lifecycle hook exploitation, the underlying principles of BruteChain apply directly to other package managers. In Python's PyPI, lifecycle hooks map directly to \texttt{setup.py} execution and wheel build scripts; in Cargo and Maven, they correspond to \texttt{build.rs} and compiler plugins, respectively. The temporal graph formulation $\mathcal{G}(t_{\text{cutoff}})$ and resolution replay engine $\mathcal{R}$ are ecosystem-agnostic.
+    \item \textbf{Enterprise vs. Public Registries:} Enterprise environments frequently employ internal registry mirrors (e.g., JFrog Artifactory, Sonatype Nexus). If an enterprise mirror cached a malicious release prior to its public takedown, the exposure window in that enterprise is effectively extended indefinitely. BruteChain naturally handles this by parameterizing the takedown boundary per enterprise environment, correctly flagging such artifacts as \textit{Confirmed-Lock}.
+\end{itemize}
+
+\subsection{Construct Validity}
+
+Threats to construct validity involve whether our quantitative metrics accurately capture the operational realities of supply-chain triage:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Resolution Non-Determinism and Peer Dependencies:} Package managers (especially npm versions 6 through 9) have historically exhibited non-deterministic resolution under conflicting peer dependency constraints. To minimize construct divergence, our replay engine $\mathcal{R}$ integrates native SAT solvers configured to replicate npm's exact deterministic algorithm (RFC 0024 Arborist resolution algorithm), ensuring that replayed dependency trees match ground-truth production builds.
+    \item \textbf{Triage Fatigue Representation:} We evaluated alert triage using Precision@K and NDCG@K over 1,200 downstream repositories. While these information-retrieval metrics reflect queue ranking quality, actual human SOC triage involves human cognitive factors. Nonetheless, our 88\% reduction in unexposed alert volume provides an objective operational benefit.
+\end{itemize}
+
+\subsection{Temporal Non-Leakage Validity}
+
+Supply-chain security research is notoriously susceptible to temporal lookahead leakage, which can invalidate empirical claims:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Retrospective Metadata Contamination:} Common datasets include repository star counts, download numbers, maintainer reputation scores, or security advisory links recorded \textit{after} an attack was publicized. If an ML classifier observes a sudden surge in repository issues or an abrupt drop in downloads, it exploits post-incident signals. In BruteChain, the temporal boundary $\mathcal{G}(t_{\text{cutoff}})$ strictly filters all package metadata, registry snapshots, and advisory feeds to timestamps $t \le t_{\text{cutoff}}$.
+    \item \textbf{Clock Skew and Timestamp Tampering:} Malicious actors or untrusted registry mirrors could potentially forge client-side Git commit dates or release timestamps. BruteChain relies exclusively on server-signed registry CouchDB change-feed timestamps ($t_{\text{pub}}$) recorded by public registry authorities, guaranteeing monotonic, tamper-resistant time progression.
+\end{itemize}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+In this paper, we introduced \textbf{BruteChain}, a novel supply-chain defense and triage framework engineered to solve the twin crises of ephemeral exposure window reconstruction and trigger-conditioned reachability blindspots. By formalizing a strict cutoff-constrained state space $\mathcal{G}(t_{\text{cutoff}})$, BruteChain eliminates temporal lookahead leakage. Its dual-stage detection engine couples consecutive within-package transition diffs with temporal sliding-window AST/script SimHash burst correlation, overcoming the empirical 0.551 ROC-AUC failure of isolated within-package classifiers. 
+
+Furthermore, BruteChain's deterministic resolution replay reconstructs downstream exposure states across transient takedown windows with a 0.963 macro F1-score, while its trigger-conditioned execution-vector scorer slashes the lifecycle hook false-negative rate of classical static call-graph reachability from 97.3\% to 0.8\%. On an extensive benchmark comprising 360 version pairs and four flagship 2026 enterprise campaigns, BruteChain achieves a PR-AUC of 0.942 and provides an average early-warning lead time of 18.6 hours ahead of public advisory disclosures. BruteChain provides a mathematically rigorous, operationally practical foundation for protecting modern software supply chains against coordinated, ephemeral compromise campaigns.

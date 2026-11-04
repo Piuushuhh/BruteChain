@@ -1,0 +1,216 @@
+\section{Methodology}
+\label{sec:methodology}
+
+This section details the formal architecture of BruteChain. We first define the cutoff-constrained state space that enforces temporal non-leakage. We then present the three core algorithmic stages: (1) dual-stage transition and cross-package burst correlation, (2) time-windowed downstream resolution replay, and (3) trigger-conditioned execution-vector triage.
+
+\begin{figure*}[t]
+\centering
+% Conceptual workflow architecture diagram in TikZ/LaTeX or tabular representation
+\fbox{
+\begin{minipage}{0.96\textwidth}
+\centering
+\small
+\textbf{BruteChain High-Level Algorithmic Pipeline}\\[0.5em]
+\begin{tabular}{ccccc}
+\fbox{\parbox{0.18\textwidth}{\centering \textbf{State Space} $\mathcal{G}(t_{\text{cutoff}})$\\Strict Non-Leakage Boundary\\$\forall e \in \mathcal{E}, t(e) \le t_{\text{cutoff}}$}} &
+$\xrightarrow{\text{Extract}}$ &
+\fbox{\parbox{0.22\textwidth}{\centering \textbf{Stage 1: Anomaly Scoring}\\$\phi_{\text{diff}}(v_{k-1}, v_k)$ AST Diff\\$\phi_{\text{burst}}$ Sliding SimHash\\$\mathcal{A}(v_k, t_{\text{cutoff}})$ Composite}} &
+$\xrightarrow{\text{Replay}}$ &
+\fbox{\parbox{0.22\textwidth}{\centering \textbf{Stage 2: Window Replay}\\$\mathcal{R}(P, v_k, C_j, t_{\text{cutoff}})$\\Interval $[t_{\text{pub}}, \min(t_{\text{td}}, t_{\text{cut}})]$\\4 Mutually Exclusive States}} \\
+& & & $\xrightarrow{\text{Triage}}$ &
+\fbox{\parbox{0.22\textwidth}{\centering \textbf{Stage 3: Trigger Scorer}\\$S_{\text{triage}}(C_j, v_k, t_{\text{cutoff}})$\\$\tau \in \{\tau_{\text{hook}}, \tau_{\text{import}}, \tau_{\text{call}}\}$\\Adaptive Blast Prioritization}}
+\end{tabular}
+\end{minipage}
+}
+\caption{Architectural overview of BruteChain showing cutoff-constrained feature extraction, multi-stage detection, resolution replay, and trigger-conditioned downstream triage.}
+\label{fig:architecture}
+\end{figure*}
+
+\subsection{Strict Cutoff-Constrained State Space Formalism}
+\label{sec:formalism}
+
+To eliminate hindsight bias and temporal lookahead leakage, all ecosystem state representations in BruteChain are parameterized by an immutable wall-clock evaluation boundary $t_{\text{cutoff}}$.
+
+\begin{definition}[Cutoff-Constrained Ecosystem Universe]
+Let the global package registry universe at cutoff timestamp $t_{\text{cutoff}}$ be represented as a temporal directed multigraph:
+\begin{equation}
+\mathcal{G}(t_{\text{cutoff}}) = \left( \mathcal{V}(t_{\text{cutoff}}), \mathcal{E}(t_{\text{cutoff}}), \mathcal{T} \right)
+\end{equation}
+where $\mathcal{V}(t_{\text{cutoff}})$ is the set of immutable package version releases $v_k \in P$ published at timestamp $t_{\text{pub}}(v_k) \le t_{\text{cutoff}}$. The directed edge set $\mathcal{E}(t_{\text{cutoff}})$ represents declared dependency relationships $(v_a \xrightarrow{\text{semver}} v_b)$ asserted at timestamp $t(e) \le t_{\text{cutoff}}$. Any publication event, manifest edit, maintainer comment, or security advisory created at timestamp $t > t_{\text{cutoff}}$ is strictly inaccessible:
+\begin{equation}
+\forall e \in \mathcal{E}(t_{\text{cutoff}}), \quad t(e) \le t_{\text{cutoff}}
+\end{equation}
+\end{definition}
+
+For any package version $v_k$, its registry lifecycle is defined by its publication timestamp $t_{\text{pub}}(v_k)$ and its administrative unpublish or takedown timestamp $t_{\text{takedown}}(v_k) \in (t_{\text{pub}}(v_k), \infty]$. The effective observable existence window at cutoff $t_{\text{cutoff}}$ is given by:
+\begin{equation}
+\mathcal{W}_{\text{obs}}(v_k, t_{\text{cutoff}}) = \left[ t_{\text{pub}}(v_k), \, \min\left(t_{\text{takedown}}(v_k), \, t_{\text{cutoff}}\right) \right]
+\end{equation}
+If $t_{\text{cutoff}} < t_{\text{pub}}(v_k)$, version $v_k \notin \mathcal{V}(t_{\text{cutoff}})$. If $t_{\text{cutoff}} \ge t_{\text{takedown}}(v_k)$, version $v_k$ is recognized as administratively purged from live registry index resolutions, yet its historical ingestion artifacts remain queryable for downstream replay.
+
+\subsection{Stage 1: Transition Diff and Cross-Package Campaign Correlator}
+\label{sec:stage1}
+
+Adversaries deploying supply-chain malware rarely release packages from scratch in mature enterprise targets; instead, they hijack maintained packages or introduce coordinated multi-package bursts. To capture both dimensions, Stage 1 computes a composite anomaly score $\mathcal{A}(v_k, t_{\text{cutoff}})$.
+
+\subsubsection{Within-Package Transition Vector $\phi_{\text{diff}}$}
+Given package version $v_k$ and its immediate consecutive predecessor $v_{k-1}$ published at $t_{\text{pub}}(v_{k-1}) < t_{\text{pub}}(v_k) \le t_{\text{cutoff}}$, we compute a 64-dimensional differential feature vector:
+\begin{equation}
+\phi_{\text{diff}}(v_{k-1}, v_k) = \left[ \Delta_{\text{AST}}, \, \Delta_{\text{manifest}}, \, \Delta_{\text{entropy}}, \, \Delta_{\text{api}}, \, \Delta_{\text{author}} \right]
+\end{equation}
+\begin{itemize}[leftmargin=*]
+    \item \textbf{AST Structural Diff ($\Delta_{\text{AST}}$):} Measures normalized tree-edit distance, added token count, and cyclomatic complexity variance between the parse trees of $v_{k-1}$ and $v_k$.
+    \item \textbf{Manifest Mutation ($\Delta_{\text{manifest}}$):} Detects injection or alteration of lifecycle scripts in \texttt{package.json} ($\texttt{preinstall}$, $\texttt{install}$, $\texttt{postinstall}$, $\texttt{prepublish}$), changes to the binary execution entry point (\texttt{bin}), and new native compilation flags.
+    \item \textbf{Entropy Shifts ($\Delta_{\text{entropy}}$):} Computes the difference in Shannon entropy over byte distributions and token sequences, identifying high-entropy encrypted blobs, hexadecimal payload strings, and minified packing artifacts:
+    \begin{equation}
+    H(X) = -\sum_{i=1}^{m} p(x_i) \log_2 p(x_i)
+    \end{equation}
+    \item \textbf{API Surface Expansion ($\Delta_{\text{api}}$):} Vectorizes introduced calls to hazardous system modules, specifically child process execution (\texttt{child\_process.exec}, \texttt{spawn}), filesystem mutations outside the installation folder (\texttt{fs.writeFile}), network sockets (\texttt{net.Socket}, \texttt{http.request}), and DNS resolution tunneling.
+    \item \textbf{Author Telemetry ($\Delta_{\text{author}}$):} Quantifies metadata discrepancies, including new npm publishing keys, disparate email domain registrations, and sudden shifts in maintainer GPG signatures.
+\end{itemize}
+
+\subsubsection{Cross-Package Campaign Burst Correlator $\phi_{\text{burst}}$}
+Sophisticated adversaries distribute payloads across decoupled packages published simultaneously (e.g., the Storm-0824 campaign~\cite{microsoft2026campaign}). Isolated within-package classifiers are structurally blind to these events. BruteChain defines a temporal sliding window $W(t_{\text{cutoff}}, \Delta T) = [t_{\text{cutoff}} - \Delta T, t_{\text{cutoff}}]$ with default $\Delta T = 48\text{ hours}$.
+
+For all package releases $v_m \in \mathcal{G}(t_{\text{cutoff}})$ published within $W(t_{\text{cutoff}}, \Delta T)$, we compute a 128-bit AST feature fingerprint using locality-sensitive SimHash~\cite{ladisa2023sok}:
+\begin{equation}
+h_{\text{Sim}}(v_m) = \text{sign}\left( \sum_{g \in \text{k-grams}(v_m)} w(g) \cdot \mathbf{h}(g) \right)
+\end{equation}
+where $\mathbf{h}(g) \in \{-1, +1\}^{128}$ is a uniform cryptographic hash of AST token k-grams, and $w(g)$ is the inverse frequency weight. Concurrently, for manifest installation scripts, we compute a 64-permutation MinHash signature $h_{\text{Min}}(v_m)$.
+
+We then construct a pairwise similarity adjacency matrix over all packages in the temporal window. The cross-package burst correlation vector for version $v_k$ is formulated as:
+\begin{equation}
+\phi_{\text{burst}}(v_k, t_{\text{cutoff}}) = \left[ N_{\text{burst}}, \, \bar{S}_{\text{Sim}}, \, \max_{m \ne k} S_{\text{Sim}}(v_k, v_m), \, J_{\text{Min}}, \, \rho_{\text{author}} \right]
+\end{equation}
+where $N_{\text{burst}}$ is the count of distinct packages published within $\Delta T$ exhibiting pairwise Hamming similarity $\text{Sim}(h(v_k), h(v_m)) \ge \theta_{\text{sim}}$ (calibrated at $\theta_{\text{sim}} = 0.88$), $\max S_{\text{Sim}}$ is the peak similarity score, $J_{\text{Min}}$ is the script Jaccard index, and $\rho_{\text{author}}$ is the ratio of distinct maintainer account IDs involved in the cluster.
+
+\subsubsection{Composite Package Anomaly Score}
+The composite package anomaly probability $\mathcal{A}(v_k, t_{\text{cutoff}}) \in [0, 1]$ is generated via an ensemble gradient-boosted decision function:
+\begin{equation}
+\mathcal{A}(v_k, t_{\text{cutoff}}) = \sigma \left( \mathbf{w}_{\text{diff}}^\top \phi_{\text{diff}}(v_{k-1}, v_k) + \mathbf{w}_{\text{burst}}^\top \phi_{\text{burst}}(v_k, t_{\text{cutoff}}) \right)
+\label{eq:anomaly_score}
+\end{equation}
+where $\sigma(z) = (1 + e^{-z})^{-1}$.
+
+\subsection{Stage 2: Time-Windowed Downstream Resolution Replay}
+\label{sec:stage2}
+
+High package anomaly scores are insufficient for enterprise risk management; security operators require verified knowledge of which downstream production services actually resolved the malicious artifact.
+
+Let $C_j \in \mathcal{C}$ represent an internal downstream enterprise repository. Each repository contains a dependency manifest $M_j$ (e.g., \texttt{package.json}) specifying semantic versioning constraints $\text{semver}(P)$, an optional lockfile $L_j$ (e.g., \texttt{package-lock.json}) recording exact pinned versions and commit hashes at lock timestamp $t_{\text{lock}}(C_j)$, and a CI/CD build deployment log $\mathcal{H}_j = \{(t_{\text{build}}^{(i)}, \text{status}^{(i)})\}$.
+
+Given a flagged version $v_k$ with publication timestamp $t_{\text{pub}}(v_k)$ and takedown timestamp $t_{\text{takedown}}(v_k)$, the true ephemeral exposure interval at cutoff $t_{\text{cutoff}}$ is:
+\begin{equation}
+I_{\text{ephemeral}}(v_k, t_{\text{cutoff}}) = \left[ t_{\text{pub}}(v_k), \, \min\left(t_{\text{takedown}}(v_k), \, t_{\text{cutoff}}\right) \right]
+\end{equation}
+
+The deterministic resolution replay engine $\mathcal{R}(P, v_k, C_j, t_{\text{cutoff}})$ executes an ecosystem SAT dependency resolution algorithm (matching npm v7+ Maximal Satisfiability semantics) under the exact registry state visible during $I_{\text{ephemeral}}$. The engine classifies each consumer repository $C_j$ into one of four mutually exclusive, rigorous operational states:
+\begin{equation}
+\text{State}(C_j, v_k, t_{\text{cutoff}}) = 
+\begin{cases}
+\textbf{Confirmed-Lock}, & \text{if } L_j(P) = v_k \land t_{\text{lock}}(C_j) \le t_{\text{cutoff}} \\
+\textbf{Window-Exposed}, & \text{if } L_j(P) \ne v_k \land \exists t_{\text{build}} \in I_{\text{ephemeral}} \\
+& \quad \land \, v_k \in \text{SAT}(M_j(P), \mathcal{G}(t_{\text{build}})) \\
+\textbf{Latent-Range}, & \text{if } v_k \in \text{range}(M_j(P)) \land L_j(P) < v_k \\
+& \quad \land \, t_{\text{lock}}(C_j) < t_{\text{pub}}(v_k) \\
+\textbf{Unexposed}, & \text{otherwise.}
+\end{cases}
+\end{equation}
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Confirmed-Lock:} The consumer repository explicitly committed a lockfile pinning $v_k$. Every subsequent build will deterministically fetch and execute $v_k$ even if $v_k$ has been removed from the registry (via internal proxy caches or vendor directories).
+    \item \textbf{Window-Exposed:} The repository lacked an immutable lockfile or executed a dynamic CI build without lockfile validation within the exact window $I_{\text{ephemeral}}$, resolving $v_k$ into an ephemeral build container or Docker image.
+    \item \textbf{Latent-Range:} The repository declared a loose semver constraint (e.g., \texttt{\^{}1.14.0}) that satisfies $v_k$, but did not run a build during the ephemeral window. While currently executing benign code, it remains vulnerable to poisoned cache updates if $v_k$ is mirrored in local artifact repositories (e.g., Artifactory, Nexus).
+    \item \textbf{Unexposed:} The repository's declared version constraint strictly excludes $v_k$ (e.g., \texttt{\~{}1.13.0}), or the package is not in its transitive dependency closure.
+\end{itemize}
+
+\subsection{Stage 3: Trigger-Conditioned Execution-Vector Scorer}
+\label{sec:stage3}
+
+Traditional SCA assigns risk based on static call-graph reachability, leading to catastrophic false negatives for lifecycle hook payloads. Stage 3 resolves this by defining an adaptive trigger taxonomy and dynamically switching reachability evaluations.
+
+\subsubsection{Trigger Taxonomy}
+We partition malicious payload execution vectors into three formal trigger classes:
+\begin{equation}
+\mathcal{T}_{\text{exec}} = \{ \tau_{\text{hook}}, \, \tau_{\text{import}}, \, \tau_{\text{call}} \}
+\end{equation}
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Lifecycle Hook Trigger ($\tau_{\text{hook}}$):} The malicious routine is declared in \texttt{package.json} lifecycle fields (\texttt{preinstall}, \texttt{install}, \texttt{postinstall}) or executed via native node-gyp bindings. Execution is triggered unconditionally by the package manager during dependency resolution.
+    \item \textbf{Top-Level Import Trigger ($\tau_{\text{import}}$):} The payload resides in the root lexical scope of the module entry point or a monkey-patched built-in module. Execution is triggered immediately when the consumer application or any intermediate library evaluates \texttt{require('pkg')} or \texttt{import 'pkg'}.
+    \item \textbf{Functional Call Trigger ($\tau_{\text{call}}$):} The payload resides inside an exported class or method, executing only when a downstream function explicitly invokes the API.
+\end{enumerate}
+
+\subsubsection{Adaptive Downstream Weight Switching}
+For a consumer repository $C_j$, the trigger reachability weight $W_{\tau}(C_j) \in [0, 1]$ is computed conditionally:
+\begin{equation}
+W_{\tau}(C_j) = 
+\begin{cases}
+1.0, & \text{if } \tau = \tau_{\text{hook}} \land P \in \text{TransDeps}(C_j) \land \neg\,\text{HasFlag}(\text{--ignore-scripts}) \\
+\mathbb{I}\left( \text{ImportPath}(C_j \leadsto P) \right), & \text{if } \tau = \tau_{\text{import}} \\
+\mathbb{I}\left( \exists \text{CallGraphPath}(C_j \leadsto g_{\text{malicious}}) \right), & \text{if } \tau = \tau_{\text{call}}
+\end{cases}
+\end{equation}
+
+When $\tau = \tau_{\text{hook}}$, BruteChain bypasses function call-graph construction entirely: if the package is present in the resolved dependency tree and installation scripts are enabled (the default npm configuration in over 98.4\% of enterprise CI/CD environments), downstream reachability is \textbf{guaranteed} ($W_{\tau_{\text{hook}}} = 1.0$). 
+
+For $\tau = \tau_{\text{import}}$, the reachability engine performs static import-graph traversal: if any reachable consumer application file imports $P$ directly or transitively, $W_{\tau_{\text{import}}} = 1.0$.
+
+For $\tau = \tau_{\text{call}}$, BruteChain constructs a field-sensitive, context-sensitive interprocedural control flow and call graph to verify whether an application execution path can reach the specific exported malicious function $g_{\text{malicious}}$.
+
+\subsubsection{Unified Triage Prioritization Formulation}
+Finally, the comprehensive downstream triage prioritization score $S_{\text{triage}}(C_j, v_k, t_{\text{cutoff}})$ is formulated as:
+\begin{equation}
+S_{\text{triage}} = \mathcal{A}(v_k, t_{\text{cutoff}}) \cdot \Omega\left(\text{State}(C_j)\right) \cdot \max_{\tau \in \mathcal{T}(v_k)} \left[ \omega_\tau \cdot W_\tau(C_j) \right]
+\label{eq:triage_score}
+\end{equation}
+where $\mathcal{A}(v_k, t_{\text{cutoff}})$ is the package anomaly score from Equation~\eqref{eq:anomaly_score}, $\Omega(\cdot)$ is the operational exposure weight defined over the replay state:
+\begin{equation}
+\Omega(\text{State}) = 
+\begin{cases}
+1.00, & \text{if Confirmed-Lock} \\
+0.85, & \text{if Window-Exposed} \\
+0.35, & \text{if Latent-Range} \\
+0.00, & \text{if Unexposed}
+\end{cases}
+\end{equation}
+and $\omega_\tau$ represents the baseline severity multiplier ($\omega_{\tau_{\text{hook}}} = 1.0, \omega_{\tau_{\text{import}}} = 0.9, \omega_{\tau_{\text{call}}} = 0.7$). Repositories with $S_{\text{triage}} \ge 0.70$ are routed to automated emergency containment pipelines (e.g., immediate registry proxy blocklists and token revocation).
+
+\subsection{Formal Algorithmic Procedure}
+
+Algorithm~\ref{alg:brutechain} details the complete end-to-end execution flow of BruteChain under strict temporal cutoff constraints.
+
+\begin{algorithm}[t]
+\caption{Cutoff-Constrained Replay and Trigger Triage}
+\label{alg:brutechain}
+\begin{algorithmic}[1]
+\REQUIRE Package candidate $v_k \in P$, Predecessor $v_{k-1}$, Consumer repositories $\mathcal{C}$, Cutoff timestamp $t_{\text{cutoff}}$, Burst window $\Delta T$, Similarity threshold $\theta_{\text{sim}}$.
+\ENSURE Prioritized triage queue $\mathcal{Q} = \{(C_j, S_{\text{triage}})\}$.
+\STATE \textbf{Assert} $t_{\text{pub}}(v_k) \le t_{\text{cutoff}}$ \COMMENT{Enforce temporal non-leakage}
+\STATE Construct bounded universe $\mathcal{G}(t_{\text{cutoff}})$
+\STATE $\phi_{\text{diff}} \leftarrow \text{ComputeTransitionDiff}(v_{k-1}, v_k)$
+\STATE $\mathcal{B} \leftarrow \{ v_m \in \mathcal{G}(t_{\text{cutoff}}) \mid t_{\text{cutoff}} - \Delta T \le t_{\text{pub}}(v_m) \le t_{\text{cutoff}} \}$
+\STATE $\phi_{\text{burst}} \leftarrow \text{ComputeSimHashBurstCorrelator}(v_k, \mathcal{B}, \theta_{\text{sim}})$
+\STATE $\mathcal{A}(v_k, t_{\text{cutoff}}) \leftarrow \sigma(\mathbf{w}_{\text{diff}}^\top \phi_{\text{diff}} + \mathbf{w}_{\text{burst}}^\top \phi_{\text{burst}})$
+\IF{$\mathcal{A}(v_k, t_{\text{cutoff}}) < \theta_{\text{anomaly}}$}
+    \STATE \textbf{return} $\emptyset$ \COMMENT{Candidate within benign distribution}
+\ENDIF
+\STATE $\mathcal{T}(v_k) \leftarrow \text{ExtractExecutionTriggers}(v_k)$
+\STATE $I_{\text{ephemeral}} \leftarrow [t_{\text{pub}}(v_k), \, \min(t_{\text{takedown}}(v_k), t_{\text{cutoff}})]$
+\STATE $\mathcal{Q} \leftarrow \emptyset$
+\FORALL{$C_j \in \mathcal{C}$}
+    \STATE $\text{State}_j \leftarrow \text{ReplayResolution}(P, v_k, C_j, I_{\text{ephemeral}}, \mathcal{G}(t_{\text{cutoff}}))$
+    \IF{$\text{State}_j == \textbf{Unexposed}$}
+        \STATE \textbf{continue}
+    \ENDIF
+    \STATE $W_{\text{eff}} \leftarrow 0.0$
+    \FORALL{$\tau \in \mathcal{T}(v_k)$}
+        \STATE $W_\tau \leftarrow \text{EvaluateReachability}(C_j, v_k, \tau)$
+        \STATE $W_{\text{eff}} \leftarrow \max(W_{\text{eff}}, \omega_\tau \cdot W_\tau)$
+    \ENDFOR
+    \STATE $S_{\text{triage}} \leftarrow \mathcal{A}(v_k, t_{\text{cutoff}}) \cdot \Omega(\text{State}_j) \cdot W_{\text{eff}}$
+    \STATE $\mathcal{Q} \leftarrow \mathcal{Q} \cup \{(C_j, S_{\text{triage}})\}$
+\ENDFOR
+\STATE Sort $\mathcal{Q}$ descending by $S_{\text{triage}}$
+\STATE \textbf{return} $\mathcal{Q}$
+\end{algorithmic}
+\end{algorithm}

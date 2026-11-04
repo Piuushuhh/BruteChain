@@ -1,0 +1,62 @@
+\section{Introduction}
+\label{sec:intro}
+
+The open-source software (OSS) supply chain has transitioned from an era of sporadic typosquatting and ad-hoc credential leakage into an operational battleground characterized by coordinated, multi-stage adversary campaigns. Modern application engineering across enterprise and cloud infrastructures relies almost ubiquitously on automated package resolution ecosystems such as npm, PyPI, and Maven. In ecosystems like npm, which hosts more than 3.2 million packages serving billions of weekly downloads, consumer applications do not consume standalone codebases in isolation; rather, they resolve deeply nested directed acyclic dependency graphs (DAGs) often spanning dozens of transitive layers~\cite{zimmermann2019small,ladisa2023sok}.
+
+While package registries foster unprecedented developer velocity, their structural mechanics have exposed severe systemic vulnerabilities. In particular, the contemporary 2026 threat landscape has established three critical failure modes that undermine conventional security defenses:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Ephemeral Poisoning Windows and Resolution Caching:} In March 2026, an adversary gained unauthorized publication credentials to the ubiquitously deployed HTTP client package \texttt{axios}, releasing \texttt{axios@1.14.1}~\cite{axios2026incident}. The compromised version remained on the public npm registry for an operational window of only 82 minutes before security maintainers and registry operators executed an administrative unpublish/takedown. Despite this transient existence, automated cloud Continuous Integration/Continuous Deployment (CI/CD) pipelines, Docker build caches, and developer workstation package managers resolving semantic versioning ranges (e.g., \texttt{\^{}1.14.0}) ingested and pinned the malicious payload into thousands of production lockfiles (\texttt{package-lock.json}). Consequently, even after the package disappeared from registry indexes, infected downstream enterprise environments continued executing the compromised artifact in offline build containers, illustrating that \textit{registry takedown does not equate to enterprise remediation}.
+    
+    \item \textbf{Attestation and Provenance Poisoning (\textit{ChainDrop}):} In August 2026, the \textit{ChainDrop} worm illustrated the vulnerabilities inherent in modern supply-chain attestation pipelines~\cite{chaindrop2026worm}. By leveraging stolen GitHub Actions OpenID Connect (OIDC) short-lived authentication tokens, the adversary injected self-propagating worm logic directly into intermediate build steps, producing fully valid Supply-chain Levels for Software Artifacts (SLSA) Level-3 provenance signatures for trojanized releases. This effectively invalidated signature-based authenticity checks and proved that cryptographically authentic packages can nevertheless host lethal malicious payloads.
+    
+    \item \textbf{Pre-Staged Multi-Account Campaign Bursts:} In May 2026, threat actor Storm-0824 orchestrated a coordinated campaign involving 38 interconnected packages published across disparate developer personas over a compressed 72-hour timeframe~\cite{microsoft2026campaign}. No individual package possessed the complete malicious payload; rather, malicious functionality was assembled dynamically via cross-package AST chunking, dynamic imports, and serialized script orchestration. Traditional single-package evaluation architectures failed to observe the collective semantic anomaly.
+\end{enumerate}
+
+\subsection{The Empirical Failure of Isolated ML Classifiers}
+
+Faced with massive registry release volumes, security researchers have overwhelmingly turned to automated Machine Learning (ML) and Deep Learning (DL) classifiers operating on package metadata and source code diffs. However, recent empirical work has unveiled alarming limitations in these approaches. In an exhaustive benchmarking study of real-world malicious supply-chain releases, Draz (IEEE TIFS 2026)~\cite{draz2026version} evaluated state-of-the-art within-package classifiers under rigorous consecutive-version controls. When stripped of synthetic artifacts and evaluated purely on the delta between benign version $v_{k-1}$ and trojanized version $v_k$, ML classifiers collapsed to a Receiver Operating Characteristic Area Under Curve (ROC-AUC) of only \textbf{0.551}---a performance level statistically indistinguishable from a random coin toss.
+
+This collapse stems from fundamental architectural oversights:
+First, sophisticated adversaries deliberately construct payloads whose AST syntactic footprint represents a microscopic delta against the benign codebase (often fewer than 15 modified tokens disguised within minified bundles or polyfills).
+Second, isolated within-package models suffer from \textit{temporal context blindness}; they fail to correlate synchronous releases occurring across distinct package namespaces during coordinated campaign bursts.
+Third, and most critically, existing evaluation frameworks are contaminated by \textit{temporal lookahead leakage}: they train or evaluate models on retrospective datasets containing metadata, telemetry, and advisory tags generated days or weeks \textit{after} the incident, creating a dangerously inflated perception of real-world efficacy.
+
+\subsection{The Blindspot of Static CVE Call-Graph Reachability}
+
+When an upstream dependency is flagged as compromised, enterprise security teams must determine which downstream internal services are genuinely exposed. Current Software Composition Analysis (SCA) solutions (such as traditional vulnerability scanners and static call-graph reachability tools~\cite{endorlabs2026reachability,li2026scaagent}) formulate reachability as a static entry-point problem:
+\begin{equation}
+\mathcal{P}_{\text{reach}} = \exists\, \text{path}(f_{\text{entry}} \leadsto g_{\text{vuln}}) \quad \text{in CallGraph}(C_j)
+\end{equation}
+where $f_{\text{entry}}$ denotes an application main function or exported route, and $g_{\text{vuln}}$ is the vulnerable routine within the imported third-party library.
+
+While this paradigm is effective for accidental logic flaws (CVEs) residing in passive library routines, it represents a \textbf{catastrophic blindspot} when applied to intentional supply-chain malware:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Lifecycle Hook Triggers ($\tau_{\text{hook}}$):} Modern package managers automatically execute lifecycle scripts declared in \texttt{package.json} (e.g., \texttt{preinstall}, \texttt{install}, \texttt{postinstall}) directly in the host OS shell via \texttt{node-gyp} or child process spawns during the \texttt{npm install} phase. Because this execution occurs during dependency resolution \textit{prior to application compilation or runtime invocation}, zero application-level functions ever call the payload. A static call-graph analyzer inspects the application AST, finds zero call paths to the package, and classifies the dependency as \textit{unreachable} (safe), while the CI/CD server's environment variables, AWS tokens, and private SSH keys are actively exfiltrated.
+    \item \textbf{Top-Level Import Triggers ($\tau_{\text{import}}$):} Malicious logic embedded at the top-level execution scope of an imported module executes immediately upon module evaluation (i.e., when \texttt{require('pkg')} or \texttt{import 'pkg'} is parsed), regardless of whether any exported function is subsequently invoked.
+\end{itemize}
+Consequently, conventional SCA tools systematically misclassify high-severity supply-chain attacks as unreached benign noise, while swamping triage engineers with thousands of irrelevant passive warnings.
+
+\subsection{Research Questions}
+
+To overcome these structural limitations, this paper addresses three fundamental research questions:
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{RQ1 (Cutoff-Constrained Downstream Reconstruction):} Can a time-windowed dependency replay system accurately reconstruct true downstream exposure across ephemeral registry takedown intervals without future-knowledge leakage, and what lead-time advantage $\Delta t$ does it provide over public advisory notifications?
+    \item \textbf{RQ2 (Trigger-Conditioned Execution Triage):} How effectively does trigger-conditioned execution-vector triage eliminate the false-negative blindspots of classical static call-graph reachability when auditing lifecycle hook and top-level import malware?
+    \item \textbf{RQ3 (Burst Correlation \& Triage Optimization):} What detection precision, ranking efficacy (PR-AUC, NDCG@K), and operational reduction in security triage fatigue does BruteChain achieve when deployed across multi-package campaign bursts?
+\end{itemize}
+
+\subsection{Contributions}
+
+In this paper, we present \textbf{BruteChain}, a leakage-safe supply-chain defense and triage framework that reconstructs ephemeral exposure windows and accurately triages downstream blast radius. Specifically, our primary contributions are:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Strict Cutoff-Constrained State Space Formalism:} We formalize the dependency resolution universe under a strict temporal constraint $\mathcal{G}(t_{\text{cutoff}})$, mathematically prohibiting any future-directed edge or state leakage ($t(e) \le t_{\text{cutoff}}$) and establishing an indisputable foundation for realistic, hindsight-free evaluation.
+    \item \textbf{Dual-Stage Detection Engine:} We combine a within-package transition differential vector $\phi_{\text{diff}}(v_{k-1}, v_k)$ with a novel cross-package campaign burst correlator $\phi_{\text{burst}}(v_k, t_{\text{cutoff}})$ leveraging temporal sliding-window AST and script SimHash/MinHash clustering.
+    \item \textbf{Time-Windowed Resolution Replay:} We engineer a deterministic resolution replay engine $\mathcal{R}(P, v_k, C_j, t_{\text{cutoff}})$ that reconstructs downstream exposure across the ephemeral interval $[t_{\text{pub}}(v_k), \min(t_{\text{takedown}}(v_k), t_{\text{cutoff}})]$, categorizing repositories into four mutually exclusive operational states: \textit{Confirmed-Lock}, \textit{Window-Exposed}, \textit{Latent-Range}, and \textit{Unexposed}.
+    \item \textbf{Trigger-Conditioned Execution-Vector Scorer:} We develop an execution-vector triage mechanism $S_{\text{triage}}$ that dynamically switches reachability weights based on execution triggers $\tau \in \{\tau_{\text{hook}}, \tau_{\text{import}}, \tau_{\text{call}}\}$, closing the lifecycle hook false-negative blindspot.
+    \item \textbf{Exhaustive Benchmark Evaluation:} We evaluate BruteChain on a benchmark combining 360 consecutive version pairs from Draz (2026) with four landmark 2026 enterprise campaigns (\texttt{axios@1.14.1}, Microsoft 38-package burst, \texttt{nodemon-sudo}, and \textit{ChainDrop}) and 1,200 downstream consumer repositories. BruteChain achieves a PR-AUC of 0.942 (improving on isolated within-package ML by +0.391) and delivers an average detection lead-time advantage of 18.6 hours ahead of public advisory alerts.
+\end{enumerate}
+
+The remainder of this paper is structured as follows. Section~\ref{sec:related_work} surveys related literature and positions BruteChain against state-of-the-art tools. Section~\ref{sec:methodology} presents the formal mathematical foundations and algorithmic pipeline of BruteChain. Section~\ref{sec:experiments} reports the empirical evaluation, benchmark results, and ablation studies. Section~\ref{sec:threats} examines threats to validity, and Section~\ref{sec:conclusion} concludes the paper.

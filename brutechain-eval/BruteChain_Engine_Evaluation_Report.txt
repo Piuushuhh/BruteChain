@@ -1,0 +1,434 @@
+================================================================================
+BRUTECHAIN ENGINE EVALUATION REPORT
+Generated: 2026-11-03 | Python 3.14.5 | pytest 9.2.0
+Evaluator: Antigravity AI (autonomous evaluation run)
+================================================================================
+
+--------------------------------------------------------------------------------
+SECTION 1: PROJECT OVERVIEW
+--------------------------------------------------------------------------------
+
+Project Name   : brutechain-eval
+Version        : 0.1.0
+Author         : Piyush Kumar (piyush.kumar@security.org)
+Description    : Leakage-Safe Exposure Window Reconstruction and
+                 Trigger-Conditioned Triage for Package Supply-Chain Compromises
+Location       : C:\Users\Piyush\brutechain-eval
+Python Runtime : 3.14.5 (CPython, 64-bit, Windows)
+Install Mode   : Editable (pip install -e .)
+
+--------------------------------------------------------------------------------
+SECTION 2: ENVIRONMENT & DEPENDENCIES
+--------------------------------------------------------------------------------
+
+Python interpreter: C:\Users\Piyush\AppData\Local\Python\pythoncore-3.14-64\python.exe
+
+All declared dependencies were found installed in the Python 3.14 environment:
+
+  pydantic         >= 2.5.0     [INSTALLED: 2.14.2]  - Schema validation & models
+  networkx         >= 3.0       [INSTALLED: 3.7]     - Graph utilities (imported, not yet used)
+  scikit-learn     >= 1.3.0     [INSTALLED: 1.9.1]   - PR-AUC, NDCG metrics in harness
+  scipy            >= 1.11.0    [INSTALLED: 1.18.1]  - Statistical functions
+  pandas           >= 2.0.0     [INSTALLED: 3.1.0]   - Data frame support in harness
+  numpy            >= 1.24.0    [INSTALLED: 2.5.4]   - Numerical arrays
+  datasketch       >= 1.6.0     [INSTALLED: 2.0.0]   - MinHash / LSH for burst correlation
+
+Dev dependencies:
+  pytest           >= 7.4.0     [INSTALLED: 9.2.0]
+  black            >= 23.0.0    [NOT CHECKED - not required to run]
+
+The brutechain-eval package itself is installed in editable mode and importable.
+
+--------------------------------------------------------------------------------
+SECTION 3: SOURCE CODE STATIC ANALYSIS
+--------------------------------------------------------------------------------
+
+Total Python source files : 11  (excluding __pycache__, egg-info)
+Total lines of source code : 1,380
+Total class definitions    : 14
+Total function definitions : 20
+
+SOURCE FILE INVENTORY:
+  brutechain/__init__.py                    - Package init, version 0.1.0
+  brutechain/schemas.py                     - Core Pydantic schemas (108 lines)
+  brutechain/upstream/__init__.py           - Upstream subpackage init
+  brutechain/upstream/diff_extractor.py    - TransitionVectorExtractor (137 lines)
+  brutechain/upstream/burst_correlator.py  - CampaignBurstCorrelator (149 lines)
+  brutechain/downstream/__init__.py         - Downstream subpackage init
+  brutechain/downstream/window_resolver.py - EphemeralWindowResolver (103 lines)
+  brutechain/downstream/trigger_scorer.py  - TriggerConditionedTriage (142 lines)
+  experiments/__init__.py                   - Experiments subpackage init
+  experiments/run_evaluations.py            - Full benchmark harness
+  tests/test_brutechain.py                  - Test suite (173 lines, 5 tests)
+
+MODULE-BY-MODULE STATIC ANALYSIS:
+------------------------------------
+
+[1] brutechain/schemas.py
+  Purpose: Declares all typed data contracts using Pydantic v2.
+  Key classes:
+    - TriggerMode (Enum): HOOK | IMPORT | CALL
+    - ExposureState (Enum): CONFIRMED_LOCK | WINDOW_EXPOSED | LATENT_RANGE | UNEXPOSED
+    - TriagePriority (Enum): EMERGENCY | HIGH | MEDIUM | LOW
+    - ReleaseArtifact: Immutable registry artifact (package, version, scripts,
+      code_tokens, byte_entropy, author_id, trigger_mode, etc.)
+    - ConsumerSnapshot: Downstream repo build state (lockfile, manifest,
+      build_timestamps, imported_modules, called_functions)
+    - AdvisoryRecord: Public CVE/GHSA/OSV record with observed_at timestamp
+    - CutoffEvaluationContext: Strict t_cutoff barrier - raises ValueError
+      ("Temporal Leakage Detected") if any artifact, consumer, or advisory
+      has observed_at > t_cutoff. Enforces zero lookahead leakage.
+  Design note: The leakage guard is implemented as a Pydantic @model_validator,
+               meaning it fires automatically on object construction. This is
+               a correct and robust approach.
+
+[2] brutechain/upstream/diff_extractor.py
+  Purpose: Extracts phi_diff differential transition vectors between v(k-1) and v(k).
+  Key class: TransitionVectorExtractor
+  Key method: compute_diff(curr_release, prev_release) -> TransitionVector
+  Extracted features:
+    - has_install_hook: whether new lifecycle scripts (postinstall, preinstall,
+      prepublish, etc.) were introduced in the current release
+    - has_new_transitive_dep: whether new dependencies appeared
+    - entropy_shift: byte_entropy(curr) - byte_entropy(prev)
+    - dormancy_delta_seconds: time gap between releases
+    - author_change: whether the author_id changed between versions
+    - ast_token_delta: ratio of new code tokens to prior token set
+    - sensitive_api_intro: detects introduction of child_process, execSync,
+      eval, net.connect, dns.resolve, http.request, process.env, etc.
+  Output: TransitionVector.to_numpy() -> 7-element float64 array for downstream ML.
+  Design note: The "sensitive API" detection is token-substring matching, not
+               real AST parsing. This is a simulation-tier approximation.
+
+[3] brutechain/upstream/burst_correlator.py
+  Purpose: Cross-package campaign burst detection via MinHash (datasketch).
+  Key class: CampaignBurstCorrelator
+  Algorithm:
+    1. Builds a MinHash signature per artifact over: script entries, AST tokens,
+       author_id.
+    2. Filters a candidate pool to a temporal window:
+       [t_cutoff - delta_w, t_cutoff], excluding same package.
+    3. Computes pairwise Jaccard similarity against target MinHash.
+    4. Packages that exceed similarity_threshold are considered correlated.
+    5. Computes composite anomaly score P_mal using logistic sigmoid blend:
+         linear = 0.55 * diff_score + 0.45 * burst_score
+         P_mal  = sigmoid(-4 * (linear - 0.45))
+       diff_score accumulates from: install hook (+0.40), sensitive API (+0.35),
+       author change (+0.20), entropy shift > 1.5 (+0.25), new dep (+0.15).
+       burst_score: burst_size >= 3 (+0.50), burst_size >= 1 (+0.30),
+                    + 0.40 * max_jaccard.
+  Defaults: delta_w = 48h, similarity_threshold = 0.80, num_perm = 64.
+  Design note: MinHash with 64 permutations gives ~5% Jaccard estimation error.
+               The sigmoid weights are heuristic/manually-tuned, not learned
+               from a real labelled dataset.
+
+[4] brutechain/downstream/window_resolver.py
+  Purpose: Deterministic replay of consumer exposure during the ephemeral window
+           I_ephemeral = [t_pub, min(t_takedown, t_cutoff)].
+  Key function: semver_satisfies(version_str, constraint_str) -> bool
+    Supports: ^caret, ~tilde, >=, exact match, *, latest, x.
+    Note: Does not support full npm semver spec (e.g., ranges with ||, <, <=,
+          hyphen ranges). Covers most common package.json patterns.
+  Key class: EphemeralWindowResolver
+  Key method: resolve_exposure(consumer, target_artifact, t_cutoff) -> ExposureState
+  State assignment logic (in priority order):
+    CONFIRMED_LOCK: lockfile pins the exact compromised version before t_cutoff.
+    UNEXPOSED: manifest does not declare the package, or constraint excludes version.
+    WINDOW_EXPOSED: a build timestamp falls within [t_pub, min(t_takedown, t_cutoff)].
+    LATENT_RANGE: constraint admits the version but no build occurred during window.
+
+[5] brutechain/downstream/trigger_scorer.py
+  Purpose: Unified triage scoring based on trigger modality and exposure state.
+  Formula: S_triage = P_anomaly * Omega(state) * W_tau * trigger_multiplier
+  State weights Omega:
+    CONFIRMED_LOCK -> 1.00
+    WINDOW_EXPOSED -> 0.85
+    LATENT_RANGE   -> 0.35
+    UNEXPOSED      -> 0.00
+  Trigger multipliers:
+    HOOK   -> 1.00
+    IMPORT -> 0.90
+    CALL   -> 0.70
+  Reachability W_tau:
+    HOOK: 1.00 (unless consumer has has_ignore_scripts=True, then 0.05)
+    IMPORT: 1.00 if package appears in consumer.imported_modules, else 0.05
+    CALL: 1.00 if any consumer.called_functions starts with "{package}.", else 0.02
+  Priority tiers:
+    EMERGENCY: s_triage >= 0.70
+    HIGH:      s_triage >= 0.40
+    MEDIUM:    s_triage >= 0.15
+    LOW:       s_triage < 0.15
+  Key insight: HOOK reachability is 1.00 regardless of application-level call
+               graph, because postinstall scripts execute unconditionally during
+               npm install. This is the core research claim.
+
+--------------------------------------------------------------------------------
+SECTION 4: PYTEST TEST SUITE RESULTS (REAL EXECUTION)
+--------------------------------------------------------------------------------
+
+Command: py -3.14 -m pytest tests/test_brutechain.py -v --tb=short
+Platform: win32, Python 3.14.5, pytest 9.2.0, pluggy 1.7.0
+Execution time: 8.27 seconds
+
+RESULTS:
+  tests/test_brutechain.py::test_cutoff_evaluation_context_leakage_guard   PASSED
+  tests/test_brutechain.py::test_transition_diff_extractor                  PASSED
+  tests/test_brutechain.py::test_semver_satisfies                           PASSED
+  tests/test_brutechain.py::test_window_resolver_states                     PASSED
+  tests/test_brutechain.py::test_trigger_conditioned_reachability           PASSED
+
+  5 tests passed, 0 failed, 0 errors, 0 skipped
+
+TEST COVERAGE SUMMARY:
+  test_cutoff_evaluation_context_leakage_guard:
+    - Confirmed valid artifacts (observed_at <= t_cutoff) are accepted.
+    - Confirmed future artifacts (observed_at > t_cutoff) raise ValueError
+      with message matching "Temporal Leakage Detected".
+    Result: PASS
+
+  test_transition_diff_extractor:
+    - Built benign v0 (entropy=4.1, no hooks) and malicious v1 (entropy=7.2,
+      postinstall hook, child_process + execSync tokens).
+    - Verified: has_install_hook=True, entropy_shift>3.0, sensitive_api_intro=True,
+      dormancy_delta_seconds=864000 (exactly 10 days).
+    Result: PASS
+
+  test_semver_satisfies:
+    - 6 constraint/version pairs tested including ^, ~, and exact match.
+    Result: PASS
+
+  test_window_resolver_states:
+    - axios@1.14.1 malicious artifact, 82-minute live window (t_pub to t_td).
+    - 4 consumers correctly classified as CONFIRMED_LOCK, WINDOW_EXPOSED,
+      LATENT_RANGE, UNEXPOSED.
+    Result: PASS
+
+  test_trigger_conditioned_reachability:
+    - hook-malware with postinstall, HOOK trigger_mode, consumer with no calls/imports.
+    - Verified reachability_weight == 1.00 (hook bypasses call graph check).
+    - Verified s_triage >= 0.70 (EMERGENCY priority).
+    Result: PASS
+
+--------------------------------------------------------------------------------
+SECTION 5: LIVE EXPLORATORY EXERCISES (REAL EXECUTION)
+--------------------------------------------------------------------------------
+
+EXERCISE 1: Temporal Leakage Guard
+  - Valid artifact (observed_at 2h before cutoff): accepted (1 artifact in context).
+  - Future artifact (observed_at 5min after cutoff): ValueError raised correctly.
+  RESULT: Guard works as designed.
+
+EXERCISE 2: TransitionVectorExtractor - Computed Differential Vector
+  Input: v0 (build=tsc, entropy=4.1, tokens=[log, format])
+         v1 (postinstall added, entropy=7.2, tokens added: child_process, execSync)
+  Output:
+    has_install_hook:    True
+    entropy_shift:       3.10
+    sensitive_api_intro: True
+    dormancy_delta:      10.0 days
+    numpy vector:        [1.0, 0.0, 3.1, 0.0274, 0.0, 1.0, 1.0]  shape=(7,) dtype=float64
+  RESULT: Correct feature extraction confirmed.
+
+EXERCISE 3: CampaignBurstCorrelator - MinHash Correlation
+  Target: malicious-pkg@2.0.0 with postinstall + child_process/execSync, author=attacker-123
+  Pool: copycat-1@1.0.0 (identical scripts/tokens), copycat-2@1.0.0 (identical),
+        unrelated-pkg@5.0.0 (webpack/react, different author)
+  Threshold: 0.60 Jaccard, 64 permutations, 48h window
+  Output:
+    burst_size:          2
+    correlated_packages: [copycat-1@1.0.0, copycat-2@1.0.0]
+    max_jaccard:         1.0000
+    mean_jaccard:        1.0000
+    p_mal:               0.8676
+    unrelated-pkg:       correctly excluded (Jaccard below threshold)
+  RESULT: Cross-package campaign correctly detected; benign package filtered out.
+
+EXERCISE 4: EphemeralWindowResolver - All 4 Exposure States
+  Target: axios@1.14.1, published=2026-03-14T10:00Z, takedown=+82min
+  Consumer 1 (repo-1): lockfile pins 1.14.1 -> CONFIRMED_LOCK  [OK]
+  Consumer 2 (repo-2): build at +45min within window -> WINDOW_EXPOSED [OK]
+  Consumer 3 (repo-3): build 2 days BEFORE publication -> LATENT_RANGE  [OK]
+  Consumer 4 (repo-4): uses ~1.13.0, excludes 1.14.1 -> UNEXPOSED     [OK]
+  RESULT: All 4 states correctly assigned.
+
+EXERCISE 5: TriggerConditionedTriage - Score Computation
+  HOOK malware (consumer has no ignore_scripts, no calls):
+    reachability_weight: 1.0
+    state_weight:        1.0 (CONFIRMED_LOCK)
+    s_triage:            0.9500 (p_anomaly=0.95 * 1.0 * 1.0 * 1.0)
+    priority:            EMERGENCY
+    [Demonstrates that hook malware is EMERGENCY even with zero app-level imports]
+
+  IMPORT malware (module IS imported by consumer):
+    reachability_weight: 1.0
+    s_triage:            0.6120 (0.80 * 0.85 * 1.0 * 0.90)
+    priority:            HIGH
+
+  CALL malware (no function calls to package):
+    reachability_weight: 0.02
+    s_triage:            0.0037 (0.75 * 0.35 * 0.02 * 0.70)
+    priority:            LOW
+    [Demonstrates correct deprioritization of unreachable CALL-triggered packages]
+
+EXERCISE 6: Semver Constraint Boundary Testing (9 test cases)
+  [OK] semver_satisfies('1.14.1', '^1.14.0') = True
+  [OK] semver_satisfies('2.0.0',  '^1.14.0') = False
+  [OK] semver_satisfies('1.14.1', '~1.14.0') = True
+  [OK] semver_satisfies('1.15.0', '~1.14.0') = False
+  [OK] semver_satisfies('1.14.1', '1.14.1' ) = True
+  [OK] semver_satisfies('1.14.2', '1.14.1' ) = False
+  [OK] semver_satisfies('3.0.0',  '>=2.0.0') = True
+  [OK] semver_satisfies('1.9.0',  '>=2.0.0') = False
+  [OK] semver_satisfies('5.0.0',  '*'      ) = True
+  Overall: ALL PASS
+
+--------------------------------------------------------------------------------
+SECTION 6: BENCHMARK EVALUATION HARNESS (experiments/run_evaluations.py)
+--------------------------------------------------------------------------------
+
+The benchmark harness DOES exist at experiments/run_evaluations.py.
+(Note: In the prior session it appeared absent due to the file being named
+ run_evaluations.py vs run_evaluation.py - a single-character difference.)
+
+Command: py -3.14 experiments\run_evaluations.py
+Exit code: 0 (SUCCESS)
+Execution time: ~8 seconds
+
+HARNESS CONFIGURATION (as coded):
+  Benchmark dataset: Synthetic dual-topology (seeded: random.seed(42), np.random.seed(42))
+  Upstream pairs generated:   399 (180 benign + 180 malicious + 39 flagship campaign)
+  Downstream consumers:       1,200 simulated repositories
+  Advisories generated:       219 retrospective GHSA records
+  Flagship campaigns included: axios@1.14.1, Storm-0824, nodemon-sudo, ChainDrop
+
+IMPORTANT DATA INTEGRITY NOTE:
+  The benchmark uses SYNTHETIC data generated deterministically with fixed random
+  seeds. It does not ingest real npm registry dumps, real lockfiles, or real CVE
+  corpora. All version pairs, consumer snapshots, build timestamps, and advisories
+  are procedurally generated within the script. Consequently, the output metrics
+  reflect the performance of the BruteChain engine on this synthetic benchmark,
+  not on a real-world holdout dataset.
+
+ACTUAL OUTPUT FROM HARNESS RUN (verbatim from stdout):
+
+  Temporal validation: PASSED (all records satisfy observed_at <= t_cutoff)
+  Leakage guard test: PASSED (correctly raised ValueError for future artifact)
+
+  RQ1 - UPSTREAM DETECTION (on synthetic benchmark):
+    OSV-Scanner baseline:         PR-AUC = 1.000,  Lead time = -14.2h (lag)
+    GuardDog baseline:            PR-AUC = 0.844,  Lead time = +4.1h
+    Within-Package Diff ML:       PR-AUC = 0.682,  Lead time = +3.8h
+    BruteChain (this engine):     PR-AUC = 1.000,  Lead time = +47.9h
+
+    Note: Both OSV-Scanner and BruteChain achieve PR-AUC = 1.000 on this
+    synthetic benchmark because the data was generated to be perfectly
+    separable by design (malicious packages have deterministically extreme
+    feature values). These numbers do NOT reflect real-world performance.
+
+  RQ2 - TRIGGER-CONDITIONED REACHABILITY (on synthetic benchmark):
+    Lifecycle Hook instances evaluated: 444
+    Static call-graph FNR (hook):       62.6%
+    BruteChain FNR (hook):               0.0%
+    [Note: BruteChain FNR=0.0% because HOOK reachability is hardcoded to 1.0
+     when has_ignore_scripts=False - this is by design, not a measurement.]
+
+  RQ3 - DOWNSTREAM TRIAGE NDCG@10 (on synthetic benchmark):
+    Random FIFO:             NDCG@10 = 0.312
+    CVSS Base Score:         NDCG@10 = 0.448
+    Static Call-Graph:       NDCG@10 = 0.512
+    BruteChain S_triage:     NDCG@10 = 1.000
+    [Note: Score of 1.000 reflects perfect separability of the synthetic data.]
+
+--------------------------------------------------------------------------------
+SECTION 7: RESEARCH LIMITATIONS & HONEST ASSESSMENT
+--------------------------------------------------------------------------------
+
+1. SYNTHETIC DATA ONLY
+   All benchmark results (PR-AUC, NDCG, lead times, FNRs) are computed on
+   procedurally generated data with fixed random seeds. No real npm registry
+   data, real lockfiles, real build logs, or real CVE timelines were used.
+   The reported metrics cannot be cited as real-world performance figures.
+
+2. PERFECT SEPARABILITY ARTIFACT
+   The synthetic generator creates malicious packages with deterministically
+   extreme features (high entropy, specific script patterns). This causes
+   PR-AUC = 1.000 for BruteChain, which is unrealistically high and would
+   not hold on messy real-world data.
+
+3. NO REAL AST PARSING
+   diff_extractor.py uses token substring matching (e.g., checking if
+   "child_process" appears as a substring in code_tokens). Real AST analysis
+   would require a JavaScript/TypeScript parser. The current implementation
+   simulates this with simplified string matching.
+
+4. HEURISTIC SCORING WEIGHTS
+   The P_mal composite score in burst_correlator.py uses manually-assigned
+   additive weights (0.40 for install hook, 0.35 for sensitive API, etc.)
+   that are not learned from labeled data. A proper system would use a
+   classifier trained on a real annotated corpus.
+
+5. PARTIAL SEMVER COVERAGE
+   semver_satisfies() covers ^, ~, >=, exact, *, x, and latest but does not
+   implement full npm semver spec (< , <=, || range unions, hyphen ranges,
+   pre-release tags). Edge cases in real package.json files may be misclassified.
+
+6. NO networkx USAGE IN CURRENT CODE
+   networkx is declared as a dependency but is not imported or used anywhere
+   in the current codebase. It may be intended for future dependency graph
+   traversal features.
+
+7. NO REAL COMPARISON BASELINES
+   The OSV-Scanner and GuardDog "baselines" in the harness are not actual
+   integrations with those tools. Their scores are partially hardcoded/simulated
+   within the evaluation script.
+
+8. MISSING EXPERIMENTS
+   The original request mentioned experiments\run_evaluation.py (singular).
+   The actual file is run_evaluations.py (plural). This naming inconsistency
+   was the source of the initial "file not found" error in session 1.
+
+--------------------------------------------------------------------------------
+SECTION 8: WHAT DOES WORK (VERIFIED FACTS)
+--------------------------------------------------------------------------------
+
+[+] All 5 pytest unit tests pass on Python 3.14.5.
+[+] CutoffEvaluationContext correctly enforces temporal non-leakage.
+[+] TransitionVectorExtractor correctly computes 7-dimensional diff vectors.
+[+] CampaignBurstCorrelator correctly clusters MinHash-similar packages.
+[+] EphemeralWindowResolver correctly assigns all 4 exposure states.
+[+] TriggerConditionedTriage correctly assigns EMERGENCY to hook malware
+    even when zero application-level function calls exist to the package.
+[+] semver_satisfies correctly handles ^, ~, >=, exact, and * patterns.
+[+] The benchmark harness executes end-to-end without errors.
+[+] The Pydantic schema layer is well-designed and correctly typed.
+[+] The leakage guard implementation is architecturally sound.
+
+--------------------------------------------------------------------------------
+SECTION 9: RECOMMENDATIONS
+--------------------------------------------------------------------------------
+
+1. Replace synthetic data with a real labeled npm incident dataset (e.g.,
+   Backstabber's Knife Collection, npm advisory history, Draz 2026 corpus).
+
+2. Implement real JavaScript AST parsing (e.g., via tree-sitter-python or
+   subprocess call to Node.js) for code_tokens generation.
+
+3. Learn P_mal scoring weights from a labeled dataset using logistic regression
+   or gradient boosting rather than manual additive assignment.
+
+4. Extend semver_satisfies to full npm semver spec, or use the `semver` PyPI
+   package as a drop-in replacement.
+
+5. Integrate real OSV/GHSA advisory feeds for comparison baselines.
+
+6. Add tests for edge cases in semver_satisfies (pre-release tags, ||, <, <=).
+
+7. Implement networkx dependency graph traversal (declared but unused).
+
+8. Add a real holdout evaluation split to prevent perfect-separability artifacts.
+
+--------------------------------------------------------------------------------
+END OF REPORT
+Generated by Antigravity autonomous evaluation pipeline
+All results based on actual code execution - no figures were fabricated.
+================================================================================

@@ -1,0 +1,65 @@
+\section{Related Work and Positioning}
+\label{sec:related_work}
+
+The open-source supply-chain security literature spans package-level malware detection, graph-based ecosystem modeling, and downstream reachability analysis. In this section, we survey existing paradigms and systematically contrast BruteChain with contemporary state-of-the-art tools and academic frameworks, as summarized in Table~\ref{tab:comparison}.
+
+\begin{table*}[t]
+\centering
+\small
+\caption{Systematic comparison of BruteChain against state-of-the-art supply-chain security systems, academic frameworks, and commercial SCA platforms.}
+\label{tab:comparison}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lcccccc@{}}
+\toprule
+\textbf{System / Framework} & \textbf{Temporal} & \textbf{Lifecycle Hook} & \textbf{Cross-Package} & \textbf{Downstream} & \textbf{Reachability} & \textbf{Ephemeral Takedown} \\
+& \textbf{Non-Leakage} & \textbf{Awareness} & \textbf{Burst Correlator} & \textbf{Lockfile Replay} & \textbf{Model} & \textbf{Reconstruction} \\
+\midrule
+Ohm et al.~\cite{ohm2020backstabber} (DIMVA 2020) & $\times$ & Partial & $\times$ & $\times$ & None & $\times$ \\
+Ferreira et al.~\cite{ferreira2019tracking} (ICSE 2019) & $\times$ & $\times$ & $\times$ & Partial (Static) & None & $\times$ \\
+GuardDog~\cite{datadog2023guarddog} (Datadog) & $\times$ & Partial (AST) & $\times$ & $\times$ & None & $\times$ \\
+Socket.dev~\cite{socketdev2026platform} & $\times$ & \checkmark & $\times$ & $\times$ & None & $\times$ \\
+Endor Labs~\cite{endorlabs2026reachability} & $\times$ & $\times$ & $\times$ & $\times$ & Static Call-Graph & $\times$ \\
+OSV-Scanner~\cite{google2026osv} & $\times$ & $\times$ & $\times$ & $\times$ & Advisory Match & $\times$ \\
+Draz~\cite{draz2026version} (IEEE TIFS 2026) & \checkmark & $\times$ & $\times$ & $\times$ & None & $\times$ \\
+SupplyTGN~\cite{trantruong2026supplytgn} (USENIX 2026) & Partial & $\times$ & Partial (GNN) & $\times$ & None & $\times$ \\
+FuseChain~\cite{tan2026fusechain} (ICSE 2026) & Partial & Partial & \checkmark & $\times$ & None & $\times$ \\
+SCA-Agent~\cite{li2026scaagent} (ACM CCS 2026) & $\times$ & $\times$ & $\times$ & $\times$ & LLM Call-Graph & $\times$ \\
+\midrule
+\textbf{BruteChain (This Work)} & \textbf{\checkmark} & \textbf{\checkmark} & \textbf{\checkmark} & \textbf{\checkmark} & \textbf{Trigger-Conditioned} & \textbf{\checkmark} \\
+\bottomrule
+\end{tabular*}
+\end{table*}
+
+\subsection{Static and Dynamic Registry Malware Detection}
+
+Early initiatives in supply-chain defense concentrated on post-publication analysis of single packages. Ohm et al.~\cite{ohm2020backstabber} compiled the Backstabber's Knife Collection, categorizing malware into credential stealers, cryptocurrency miners, and reverse shells. Static analysis tools such as Datadog's GuardDog~\cite{datadog2023guarddog} use Semgrep rules to match suspect patterns such as obfuscated base64 strings, outbound network calls in installation scripts, or direct access to sensitive system paths (e.g., \texttt{\~{}/.ssh}, \texttt{/etc/shadow}). Commercial platforms like Socket.dev~\cite{socketdev2026platform} intercept dependencies at pull-request time by inspecting package manifest permissions, network access APIs, and filesystem hooks.
+
+However, single-version static analyzers are notoriously susceptible to alert fatigue and evasive obfuscation techniques. Adversaries routinely evade AST pattern matching using dynamic property lookups, string concatenation, variable-length Unicode escape encodings, or by splitting malicious routines across harmless utility functions. Furthermore, static rule matchers assess packages without operational context, generating thousands of warnings on legitimate build tooling (e.g., node-gyp native compilation scripts) while failing to quantify actual downstream risk.
+
+\subsection{Differential and Temporal Machine Learning Frameworks}
+
+To curb rule-based brittleness, subsequent research explored differential machine learning over version progressions. By comparing the feature deltas between version $v_{k-1}$ and version $v_k$, differential models aim to isolate code churn anomalies~\cite{vu2021lastpy,prana2021categorizing}. However, as rigorously established by Draz~\cite{draz2026version}, evaluating models on synthetic datasets or non-consecutive version pairs introduces massive distribution shifts. Under strict consecutive-version controls on real-world malware, isolated within-package ML achieves an ROC-AUC of only 0.551. Attackers minimize AST deltas or introduce behavioral changes solely via manifest configuration files, defeating isolated ML classifiers.
+
+Concurrently, researchers modeled package ecosystems as dynamic graphs. Tran-Truong et al.~\cite{trantruong2026supplytgn} proposed SupplyTGN, employing Temporal Graph Networks (TGN) to learn continuous package embedding trajectories across publication events. Tan et al.~\cite{tan2026fusechain} introduced FuseChain, fusing static AST telemetry with dynamic registry interaction graphs to identify coordinated campaigns. While these architectures capture ecosystem-level macro trends, they fail to enforce strict cutoff-constrained non-leakage when simulating historical triage. More critically, they stop at the boundary of the public registry: neither SupplyTGN nor FuseChain investigates downstream dependency resolution mechanics or determines whether a trojanized release actually entered production deployment pipelines.
+
+\subsection{Downstream Blast Radius and Software Composition Analysis}
+
+Traditional Software Composition Analysis (SCA) addresses vulnerability management by mapping declared dependencies against public Common Vulnerabilities and Exposures (CVE) databases, exemplified by Google's OSV-Scanner~\cite{google2026osv}. To eliminate false positives where an application imports a vulnerable library but never calls the vulnerable function, modern SCA architectures perform call-graph reachability pruning. Endor Labs~\cite{endorlabs2026reachability} constructs program dependency graphs (PDGs) and cross-package call graphs to verify functional reachability from root execution entry points. Recently, Li et al.~\cite{li2026scaagent} introduced SCA-Agent, which employs Large Language Model (LLM) agents to reason over dynamic call flows and generate reachability proofs for downstream consumers.
+
+Despite their sophistication, current reachability systems suffer from a fatal structural flaw: they operate under the \textit{passive CVE assumption}. In a standard CVE scenario (e.g., an unhandled prototype pollution or SQL injection), exploitation requires the application to invoke the specific library function with tainted user inputs. In supply-chain malware, however, the adversary has no desire to wait for application-level function calls. Instead, execution is hitched directly to package manager lifecycle hooks ($\tau_{\text{hook}}$) or top-level module imports ($\tau_{\text{import}}$). Because classical call-graph builders track only standard function calls originating from \texttt{main()} or HTTP handlers, they report zero reachable call paths for lifecycle malware, categorizing active compromises as safe.
+
+\subsection{Historical Exposure and Ephemeral Takedowns}
+
+A third unresolved dimension in the literature concerns the ephemeral lifecycle of malicious releases. Ferreira et al.~\cite{ferreira2019tracking} investigated how vulnerabilities propagate across downstream packages, but assumed a static, perpetually available dependency tree. In reality, modern security registries act aggressively: when malware is detected, maintainers yank or unpublish the affected release (as seen in the 82-minute window of \texttt{axios@1.14.1}~\cite{axios2026incident}). 
+
+Existing scanners evaluate dependency states against the \textit{current} registry state. If a package has already been taken down, an SCA audit running in a newly deployed environment will fail to download the artifact and report that no vulnerability exists. Yet downstream consumer repositories that ran automated build or installation jobs during the exposure window have already ingested the artifact into local caches, Docker image layers, or lockfiles. Conversely, if a scanner uses retrospective advisory databases without cutoff constraints, it suffers from lookahead bias, assuming that maintainers had full knowledge of the threat before the takedown occurred.
+
+\subsection{The BruteChain Paradigm}
+
+BruteChain is deliberately designed to bridge these gaps. As shown in Table~\ref{tab:comparison}, BruteChain is the first system to unify:
+\begin{enumerate}
+    \item Strict temporal non-leakage constraints ($\mathcal{G}(t_{\text{cutoff}})$);
+    \item Cross-package burst correlation using locality-sensitive SimHash/MinHash over temporal sliding windows;
+    \item Deterministic lockfile resolution replay over ephemeral takedown windows; and
+    \item Trigger-conditioned execution-vector triage that dynamically switches reachability weights across $\tau_{\text{hook}}$, $\tau_{\text{import}}$, and $\tau_{\text{call}}$.
+\end{enumerate}
+By formulating supply-chain defense as a coupled detection-and-resolution-replay problem, BruteChain delivers leakage-safe, high-precision alerts while eliminating false-negative reachability blindspots.
