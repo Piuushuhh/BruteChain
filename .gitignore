@@ -22,3 +22,7 @@ Thumbs.db
 
 # Pytest
 .pytest_cache/
+
+# Dataset (large binary files)
+data/
+!data/README.md
