@@ -138,6 +138,38 @@ def test_window_resolver_states():
     assert EphemeralWindowResolver.resolve_exposure(c4, malicious_art, t_cutoff) == ExposureState.UNEXPOSED
 
 
+def test_window_resolver_rejects_temporal_leakage_and_stale_locks():
+    t_pub = datetime(2026, 3, 14, 10, 0, tzinfo=timezone.utc)
+    cutoff = t_pub + timedelta(hours=2)
+    artifact = ReleaseArtifact(
+        package_name="example", version="1.0.1", published_at=t_pub, observed_at=t_pub,
+    )
+    consumer = ConsumerSnapshot(
+        repo_id="repo", manifest_dependencies={"example": "^1.0.0"},
+        lockfile_dependencies={"example": "1.0.1"},
+        lockfile_timestamp=t_pub - timedelta(days=1), observed_at=cutoff,
+    )
+    assert EphemeralWindowResolver.resolve_exposure(consumer, artifact, cutoff) == ExposureState.LATENT_RANGE
+
+    with pytest.raises(ValueError, match="Consumer snapshot"):
+        EphemeralWindowResolver.resolve_exposure(
+            consumer.model_copy(update={"observed_at": cutoff + timedelta(seconds=1)}),
+            artifact, cutoff,
+        )
+    with pytest.raises(ValueError, match="Target release"):
+        EphemeralWindowResolver.resolve_exposure(
+            consumer,
+            artifact.model_copy(update={"observed_at": cutoff + timedelta(seconds=1)}),
+            cutoff,
+        )
+    with pytest.raises(ValueError, match="Target release"):
+        EphemeralWindowResolver.resolve_exposure(
+            consumer,
+            artifact.model_copy(update={"published_at": cutoff + timedelta(seconds=1)}),
+            cutoff,
+        )
+
+
 def test_trigger_conditioned_reachability():
     """Verifies that lifecycle hook malware bypasses application call graph checks."""
     t0 = datetime(2026, 4, 1, tzinfo=timezone.utc)
