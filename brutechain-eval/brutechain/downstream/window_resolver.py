@@ -72,10 +72,16 @@ class EphemeralWindowResolver:
         pkg_name = target_artifact.package_name
         target_ver = target_artifact.version
 
+        if target_artifact.observed_at > t_cutoff or target_artifact.published_at > t_cutoff:
+            raise ValueError("Target release was not available at the evaluation cutoff")
+        if consumer.observed_at > t_cutoff:
+            raise ValueError("Consumer snapshot was not available at the evaluation cutoff")
+
         # 1. Check Confirmed-Lock: lockfile explicitly pins the compromised version
         pinned_ver = consumer.lockfile_dependencies.get(pkg_name)
-        if pinned_ver and (pinned_ver == target_ver or parse_semver(pinned_ver) == parse_semver(target_ver)):
-            if consumer.lockfile_timestamp is None or consumer.lockfile_timestamp <= t_cutoff:
+        if pinned_ver == target_ver:
+            lock_time = consumer.lockfile_timestamp
+            if lock_time is not None and target_artifact.published_at <= lock_time <= t_cutoff:
                 return ExposureState.CONFIRMED_LOCK
 
         # Check if manifest declares the dependency at all
